@@ -14,8 +14,8 @@
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <junit.version>5.11.4</junit.version>
-        <sonar.organization>YOUR_ORG_KEY</sonar.organization>
-        <sonar.projectKey>YOUR_PROJECT_KEY</sonar.projectKey>
+        <sonar.organization>harikrishnaps259-alt</sonar.organization>
+        <sonar.projectKey>harikrishnaps259-alt_java-cicd-project</sonar.projectKey>
     </properties>
 
     <dependencies>
