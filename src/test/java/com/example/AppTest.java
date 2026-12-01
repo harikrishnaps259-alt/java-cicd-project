@@ -32,4 +32,10 @@ class AppTest {
         assertThrows(IllegalArgumentException.class,
             () -> calculator.divide(10, 0));
     }
+
+    @Test
+void testMainRuns() {
+    assertDoesNotThrow(() -> App.main(new String[]{}));
+}
+
 }
