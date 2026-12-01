@@ -1,3 +1,4 @@
+
 name: 03 - Publish and Deploy
 
 on:
@@ -15,7 +16,9 @@ jobs:
   deploy:
     if: >
       github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_branch == 'main'
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
 
     runs-on: ubuntu-latest
 
@@ -29,13 +32,14 @@ jobs:
       EC2_USERNAME: ${{ secrets.EC2_USERNAME }}
 
     steps:
-      # Step 1: Same commit as upstream
+
+      # Step 1: Checkout the same commit used by Pipeline 2
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
 
-      # Step 2: Java + Maven credentials for GitHub Packages
+      # Step 2: Configure Java and Maven credentials
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -43,8 +47,10 @@ jobs:
           java-version: '17'
           cache: maven
           server-id: github
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
 
-      # Step 3: Download JAR from the Pipeline 2 run
+      # Step 3: Download JAR from Pipeline 2
       - name: Download JAR
         uses: actions/download-artifact@v4
         with:
@@ -54,14 +60,14 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ github.event.workflow_run.id }}
 
-      # Step 4: Publish to GitHub Packages
+      # Step 4: Publish Maven package to GitHub Packages
       - name: Publish Maven Package
         run: mvn -B deploy -DskipTests
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Step 5: SSH key
+      # Step 5: Configure SSH
       - name: Setup SSH
         env:
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
@@ -70,49 +76,80 @@ jobs:
           printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/ec2.pem
           chmod 600 ~/.ssh/ec2.pem
 
-      # Step 6: Copy JAR
+      # Step 6: Copy JAR to EC2
       - name: Copy JAR to EC2
         run: |
-          JAR_FILE=$(ls artifact/*.jar | head -n 1)
+          JAR_FILE=$(find artifact -maxdepth 1 -type f -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' | head -n 1)
+
+          if [ -z "$JAR_FILE" ]; then
+            echo "No application JAR found!"
+            exit 1
+          fi
+
           echo "Deploying $JAR_FILE"
+
           scp -i ~/.ssh/ec2.pem \
             -o StrictHostKeyChecking=accept-new \
             "$JAR_FILE" \
             "$EC2_USERNAME@$EC2_HOST:/tmp/app.jar"
 
-      # Step 7: Replace JAR, restart, health check, roll back on failure
+      # Step 7: Deploy, restart, health check and rollback
       - name: Deploy and Verify
         run: |
           ssh -i ~/.ssh/ec2.pem \
             -o StrictHostKeyChecking=accept-new \
             "$EC2_USERNAME@$EC2_HOST" 'bash -s' <<'EOF'
+
           set -e
+
+          # Stop the existing application
           sudo systemctl stop java-app || true
 
+          # Back up the previous JAR
           if [ -f /opt/java-app/app.jar ]; then
             sudo cp /opt/java-app/app.jar /opt/java-app/app.jar.bak
           fi
 
+          # Deploy the new JAR
           sudo cp /tmp/app.jar /opt/java-app/app.jar
           sudo chown ec2-user:ec2-user /opt/java-app/app.jar
-          sudo systemctl start java-app
 
+          # Start the application
+          sudo systemctl start java-app || true
+
+          # Health check: retry for up to 30 seconds
           for i in $(seq 1 15); do
+
             if curl -fsS http://localhost:8080; then
               echo
               echo "Deployment healthy"
               exit 0
             fi
+
             sleep 2
           done
 
+          # Deployment failed: rollback
           echo "Health check failed - rolling back"
+
           sudo journalctl -u java-app -n 30 --no-pager || true
+
           if [ -f /opt/java-app/app.jar.bak ]; then
+
             sudo systemctl stop java-app || true
+
             sudo cp /opt/java-app/app.jar.bak /opt/java-app/app.jar
+
+            sudo chown ec2-user:ec2-user /opt/java-app/app.jar
+
             sudo systemctl start java-app || true
+
+            echo "Previous version restored"
+
+          else
+            echo "No previous JAR available for rollback"
           fi
+
           exit 1
+
           EOF
-          
