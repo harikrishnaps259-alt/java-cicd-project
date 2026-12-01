@@ -1,0 +1,118 @@
+name: 03 - Publish and Deploy
+
+on:
+  workflow_run:
+    workflows:
+      - "02 - SonarQube Analysis"
+    types:
+      - completed
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main'
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+
+    env:
+      EC2_HOST: ${{ secrets.EC2_HOST }}
+      EC2_USERNAME: ${{ secrets.EC2_USERNAME }}
+
+    steps:
+      # Step 1: Same commit as upstream
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      # Step 2: Java + Maven credentials for GitHub Packages
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          server-id: github
+
+      # Step 3: Download JAR from the Pipeline 2 run
+      - name: Download JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: java-app-jar
+          path: artifact
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      # Step 4: Publish to GitHub Packages
+      - name: Publish Maven Package
+        run: mvn -B deploy -DskipTests
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Step 5: SSH key
+      - name: Setup SSH
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/ec2.pem
+          chmod 600 ~/.ssh/ec2.pem
+
+      # Step 6: Copy JAR
+      - name: Copy JAR to EC2
+        run: |
+          JAR_FILE=$(ls artifact/*.jar | head -n 1)
+          echo "Deploying $JAR_FILE"
+          scp -i ~/.ssh/ec2.pem \
+            -o StrictHostKeyChecking=accept-new \
+            "$JAR_FILE" \
+            "$EC2_USERNAME@$EC2_HOST:/tmp/app.jar"
+
+      # Step 7: Replace JAR, restart, health check, roll back on failure
+      - name: Deploy and Verify
+        run: |
+          ssh -i ~/.ssh/ec2.pem \
+            -o StrictHostKeyChecking=accept-new \
+            "$EC2_USERNAME@$EC2_HOST" 'bash -s' <<'EOF'
+          set -e
+          sudo systemctl stop java-app || true
+
+          if [ -f /opt/java-app/app.jar ]; then
+            sudo cp /opt/java-app/app.jar /opt/java-app/app.jar.bak
+          fi
+
+          sudo cp /tmp/app.jar /opt/java-app/app.jar
+          sudo chown ec2-user:ec2-user /opt/java-app/app.jar
+          sudo systemctl start java-app
+
+          for i in $(seq 1 15); do
+            if curl -fsS http://localhost:8080; then
+              echo
+              echo "Deployment healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Health check failed - rolling back"
+          sudo journalctl -u java-app -n 30 --no-pager || true
+          if [ -f /opt/java-app/app.jar.bak ]; then
+            sudo systemctl stop java-app || true
+            sudo cp /opt/java-app/app.jar.bak /opt/java-app/app.jar
+            sudo systemctl start java-app || true
+          fi
+          exit 1
+          EOF
+          

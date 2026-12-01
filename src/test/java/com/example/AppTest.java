@@ -1,6 +1,13 @@
 package com.example;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class AppTest {
@@ -34,8 +41,21 @@ class AppTest {
     }
 
     @Test
-void testMainRuns() {
-    assertDoesNotThrow(() -> App.main(new String[]{}));
-}
+    void testServerResponds() throws Exception {
+        HttpServer server = App.startServer(0);   // 0 = any free port
+        try {
+            int port = server.getAddress().getPort();
+            HttpRequest request = HttpRequest
+                .newBuilder(URI.create("http://localhost:" + port + "/"))
+                .build();
 
+            HttpResponse<String> response = HttpClient.newHttpClient()
+                .send(request, HttpResponse.BodyHandlers.ofString());
+
+            assertEquals(200, response.statusCode());
+            assertTrue(response.body().contains("Running Successfully"));
+        } finally {
+            server.stop(0);
+        }
+    }
 }
