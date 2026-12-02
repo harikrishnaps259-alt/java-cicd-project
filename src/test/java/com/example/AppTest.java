@@ -53,7 +53,11 @@ class AppTest {
                 .send(request, HttpResponse.BodyHandlers.ofString());
 
             assertEquals(200, response.statusCode());
-            assertTrue(response.body().contains("Running Successfully"));
+           assertTrue(response.body().contains("Java CI/CD Calculator App is Live!"));
+assertTrue(response.body().contains("10 + 5 = 15.0"));
+assertTrue(response.body().contains("10 - 5 = 5.0"));
+assertTrue(response.body().contains("10 * 5 = 50.0"));
+assertTrue(response.body().contains("10 / 5 = 2.0"));
         } finally {
             server.stop(0);
         }

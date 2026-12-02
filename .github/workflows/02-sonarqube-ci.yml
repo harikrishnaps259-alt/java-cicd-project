@@ -22,6 +22,7 @@ jobs:
       actions: read
 
     steps:
+      # Step 1: Checkout the exact commit from Pipeline 1
       - name: Checkout Exact Trusted Commit
         uses: actions/checkout@v4
         with:
@@ -30,6 +31,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Step 2: Install Java 17
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -37,25 +39,32 @@ jobs:
           java-version: '17'
           cache: maven
 
+      # Step 3: Cache SonarQube packages
       - name: Cache Sonar Packages
         uses: actions/cache@v4
         with:
           path: ~/.sonar/cache
           key: ${{ runner.os }}-sonar
+          restore-keys: |
+            ${{ runner.os }}-sonar
 
+      # Step 4: Run Maven tests and SonarQube analysis
       - name: SonarQube Analysis
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
         run: |
           mvn -B clean verify \
-            org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+            org.sonarsource.scanner.maven:sonar-maven-plugin:5.0.0:sonar \
             -Dsonar.host.url="$SONAR_HOST_URL" \
             -Dsonar.token="$SONAR_TOKEN" \
             -Dsonar.qualitygate.wait=true
 
+      # Step 5: Upload application JAR
       - name: Upload JAR
         uses: actions/upload-artifact@v4
         with:
           name: java-app-jar
-          path: target/*.jar
+          path: target/java-cicd-app-1.0.0-SNAPSHOT.jar
+          if-no-files-found: error
+          retention-days: 7
